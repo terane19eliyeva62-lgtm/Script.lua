@@ -1,0 +1,398 @@
+--============================================================
+--  BLOOD STRIKE - AIMBOT + ESP  (Delta Executor)
+--  Auto-start, menu yoxdur, tam funksional
+--============================================================
+
+-- Servislər
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local Workspace         = game:GetService("Workspace")
+local Camera            = Workspace.CurrentCamera
+local LocalPlayer       = Players.LocalPlayer
+
+-- Tənzimləmələr
+local CONFIG = {
+    FOV_RADIUS      = 150,      -- FOV dairəsinin radiusu (piksel)
+    AIM_SMOOTH      = 0.25,     -- Aimbot hamarlığı (0 = ani, 1 = yumşaq)
+    AIM_SPEED       = 0.35,     -- Sürət çarpanı
+    ESP_ENABLED     = true,
+    AIM_ENABLED     = true,
+    SHOW_NAMES      = true,
+    SHOW_DISTANCE   = true,
+    SHOW_HEALTH     = true,
+    LINE_FROM_TOP   = true,     -- Yuxarı mərkəzdən xətlər
+    LINE_COLOR      = Color3.fromRGB(0, 255, 120),
+    TARGET_COLOR    = Color3.fromRGB(255, 60, 60),
+    FOV_COLOR       = Color3.fromRGB(255, 255, 255),
+    MAX_DISTANCE    = 2000,     -- ESP məsafə limiti (stud)
+    TEAM_CHECK      = true,     -- Komanda yoldaşlarını aimbotdan çıxar
+    TRIGGER_KEY     = nil       -- Mobil üçün avtomatik
+}
+
+-- ------------------------------------------------------------
+--  GUI (FOV dairəsi + ESP layer)
+-- ------------------------------------------------------------
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Köhnə GUI sil (təkrar icra üçün)
+pcall(function()
+    local old = playerGui:FindFirstChild("BS_AimbotESP")
+    if old then old:Destroy() end
+end)
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "BS_AimbotESP"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = playerGui
+
+-- ESP xətləri (drawing library varsa istifadə et, yoxsa Frame)
+local useDrawing = (typeof(Drawing) == "table")
+
+-- FOV dairəsi
+local fovCircle
+if useDrawing then
+    fovCircle = Drawing.new("Circle")
+    fovCircle.Radius  = CONFIG.FOV_RADIUS
+    fovCircle.Thickness = 1.5
+    fovCircle.NumSides = 60
+    fovCircle.Color   = CONFIG.FOV_COLOR
+    fovCircle.Transparency = 0.8
+    fovCircle.Filled  = false
+    fovCircle.Visible = true
+else
+    fovCircle = Instance.new("Frame")
+    fovCircle.Size = UDim2.new(0, CONFIG.FOV_RADIUS*2, 0, CONFIG.FOV_RADIUS*2)
+    fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+    fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+    fovCircle.BackgroundTransparency = 1
+    fovCircle.BorderSizePixel = 0
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = fovCircle
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = CONFIG.FOV_COLOR
+    stroke.Thickness = 1.5
+    stroke.Transparency = 0.2
+    stroke.Parent = fovCircle
+    fovCircle.Parent = ScreenGui
+end
+
+-- ------------------------------------------------------------
+--  ESP obyektləri (hər oyunçu üçün)
+-- ------------------------------------------------------------
+local espData = {} -- [player] = {line, nameLabel, distLabel, hpLabel}
+
+local function createESP(player)
+    local data = {}
+
+    if useDrawing then
+        data.line = Drawing.new("Line")
+        data.line.Color       = CONFIG.LINE_COLOR
+        data.line.Thickness   = 1.5
+        data.line.Transparency = 0.9
+        data.line.Visible     = false
+
+        data.nameLabel = Drawing.new("Text")
+        data.nameLabel.Size    = 14
+        data.nameLabel.Color   = Color3.fromRGB(255,255,255)
+        data.nameLabel.Center  = true
+        data.nameLabel.Outline = true
+        data.nameLabel.Visible = false
+
+        data.distLabel = Drawing.new("Text")
+        data.distLabel.Size    = 12
+        data.distLabel.Color   = Color3.fromRGB(200,255,200)
+        data.distLabel.Center  = true
+        data.distLabel.Outline = true
+        data.distLabel.Visible = false
+    else
+        -- Line = Frame (mobil fallback)
+        data.line = Instance.new("Frame")
+        data.line.BackgroundColor3 = CONFIG.LINE_COLOR
+        data.line.BorderSizePixel  = 0
+        data.line.AnchorPoint      = Vector2.new(0, 0.5)
+        data.line.BackgroundTransparency = 0.1
+        data.line.Visible = false
+        data.line.Parent = ScreenGui
+
+        data.nameLabel = Instance.new("TextLabel")
+        data.nameLabel.BackgroundTransparency = 1
+        data.nameLabel.TextColor3 = Color3.fromRGB(255,255,255)
+        data.nameLabel.TextStrokeTransparency = 0
+        data.nameLabel.Font = Enum.Font.GothamBold
+        data.nameLabel.TextSize = 14
+        data.nameLabel.Size = UDim2.new(0, 120, 0, 18)
+        data.nameLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+        data.nameLabel.Visible = false
+        data.nameLabel.Parent = ScreenGui
+
+        data.distLabel = Instance.new("TextLabel")
+        data.distLabel.BackgroundTransparency = 1
+        data.distLabel.TextColor3 = Color3.fromRGB(200,255,200)
+        data.distLabel.TextStrokeTransparency = 0
+        data.distLabel.Font = Enum.Font.Gotham
+        data.distLabel.TextSize = 12
+        data.distLabel.Size = UDim2.new(0, 100, 0, 16)
+        data.distLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+        data.distLabel.Visible = false
+        data.distLabel.Parent = ScreenGui
+    end
+
+    espData[player] = data
+    return data
+end
+
+local function removeESP(player)
+    local data = espData[player]
+    if not data then return end
+    if useDrawing then
+        if data.line then data.line:Remove() end
+        if data.nameLabel then data.nameLabel:Remove() end
+        if data.distLabel then data.distLabel:Remove() end
+    else
+        if data.line then data.line:Destroy() end
+        if data.nameLabel then data.nameLabel:Destroy() end
+        if data.distLabel then data.distLabel:Destroy() end
+    end
+    espData[player] = nil
+end
+
+-- ------------------------------------------------------------
+--  Oyunçu bağlantıları
+-- ------------------------------------------------------------
+local function onPlayerAdded(player)
+    if player == LocalPlayer then return end
+    createESP(player)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do
+    onPlayerAdded(p)
+end
+Players.PlayerAdded:Connect(onPlayerAdded)
+Players.PlayerRemoving:Connect(removeESP)
+
+-- ------------------------------------------------------------
+--  Köməkçi funksiyalar
+-- ------------------------------------------------------------
+local function getCharacter(player)
+    local char = player.Character
+    if not char then return nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return nil end
+    return char, hrp, hum
+end
+
+local function isSameTeam(player)
+    if not CONFIG.TEAM_CHECK then return false end
+    local lpTeam = LocalPlayer.Team
+    if lpTeam and player.Team and lpTeam == player.Team then return true end
+    -- Blood Strike tez-tez Team istifadə etmir; atribut yoxla
+    local lpTeamAttr = LocalPlayer:GetAttribute("Team")
+    local pTeamAttr  = player:GetAttribute("Team")
+    if lpTeamAttr and pTeamAttr and lpTeamAttr == pTeamAttr then return true end
+    return false
+end
+
+-- WorldToScreen
+local function worldToScreen(pos)
+    local screen, onScreen = Camera:WorldToViewportPoint(pos)
+    return Vector2.new(screen.X, screen.Y), onScreen and screen.Z > 0
+end
+
+-- ------------------------------------------------------------
+--  ESP yeniləmə
+-- ------------------------------------------------------------
+local viewportSize = Camera.ViewportSize
+
+local function updateESP()
+    if not CONFIG.ESP_ENABLED then return end
+
+    viewportSize = Camera.ViewportSize
+    local topCenter = Vector2.new(viewportSize.X * 0.5, 0)
+
+    for player, data in pairs(espData) do
+        local char, hrp, hum = getCharacter(player)
+        if not char or not hrp then
+            if useDrawing then
+                data.line.Visible     = false
+                data.nameLabel.Visible = false
+                data.distLabel.Visible = false
+            else
+                data.line.Visible = false
+                data.nameLabel.Visible = false
+                data.distLabel.Visible = false
+            end
+            continue
+        end
+
+        local dist = (hrp.Position - Camera.CFrame.Position).Magnitude
+        if dist > CONFIG.MAX_DISTANCE then
+            if useDrawing then
+                data.line.Visible     = false
+                data.nameLabel.Visible = false
+                data.distLabel.Visible = false
+            else
+                data.line.Visible = false
+                data.nameLabel.Visible = false
+                data.distLabel.Visible = false
+            end
+            continue
+        end
+
+        local screenPos, onScreen = worldToScreen(hrp.Position)
+
+        local color = CONFIG.LINE_COLOR
+        if player == currentTarget then
+            color = CONFIG.TARGET_COLOR
+        end
+
+        if useDrawing then
+            -- Xətt: ekranın yuxarı mərkəzindən oyunçuya
+            local startPos = CONFIG.LINE_FROM_TOP and topCenter or Vector2.new(viewportSize.X*0.5, viewportSize.Y*0.5)
+            data.line.From = startPos
+            data.line.To   = screenPos
+            data.line.Color = color
+            data.line.Visible = onScreen
+
+            data.nameLabel.Position = Vector2.new(screenPos.X, screenPos.Y - 30)
+            data.nameLabel.Text = player.DisplayName or player.Name
+            data.nameLabel.Visible = CONFIG.SHOW_NAMES and onScreen
+            data.nameLabel.Color = color
+
+            data.distLabel.Position = Vector2.new(screenPos.X, screenPos.Y - 15)
+            data.distLabel.Text = string.format("%dm", math.floor(dist/3))
+            data.distLabel.Visible = CONFIG.SHOW_DISTANCE and onScreen
+        else
+            -- Fallback: Frame xətti (mobil)
+            local startPos = CONFIG.LINE_FROM_TOP and topCenter or Vector2.new(viewportSize.X*0.5, viewportSize.Y*0.5)
+            local diff = screenPos - startPos
+            local length = diff.Magnitude
+
+            data.line.Position = UDim2.new(0, startPos.X, 0, startPos.Y)
+            data.line.Size     = UDim2.new(0, length, 0, 2)
+            data.line.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+            data.line.BackgroundColor3 = color
+            data.line.Visible = onScreen
+
+            data.nameLabel.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y - 30)
+            data.nameLabel.Text = player.DisplayName or player.Name
+            data.nameLabel.TextColor3 = color
+            data.nameLabel.Visible = CONFIG.SHOW_NAMES and onScreen
+
+            data.distLabel.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y - 14)
+            data.distLabel.Text = string.format("%dm", math.floor(dist/3))
+            data.distLabel.Visible = CONFIG.SHOW_DISTANCE and onScreen
+        end
+    end
+end
+
+-- ------------------------------------------------------------
+--  Aimbot
+-- ------------------------------------------------------------
+currentTarget = nil
+local function getClosestTarget()
+    local center = Vector2.new(viewportSize.X * 0.5, viewportSize.Y * 0.5)
+    local best, bestDist = nil, CONFIG.FOV_RADIUS
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player == LocalPlayer then continue end
+        if isSameTeam(player) then continue end
+
+        local char, hrp, hum = getCharacter(player)
+        if not char or not hrp then continue end
+
+        local screenPos, onScreen = worldToScreen(hrp.Position)
+        if not onScreen then continue end
+
+        local d = (screenPos - center).Magnitude
+        if d < bestDist then
+            bestDist = d
+            best = player
+        end
+    end
+    return best
+end
+
+local function updateAimbot(dt)
+    if not CONFIG.AIM_ENABLED then return end
+
+    currentTarget = getClosestTarget()
+
+    -- FOV dairəsini yenilə (mobil hiss üçün)
+    if useDrawing then
+        fovCircle.Position = Vector2.new(viewportSize.X * 0.5, viewportSize.Y * 0.5)
+        fovCircle.Radius = CONFIG.FOV_RADIUS
+    else
+        fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+    end
+
+    if not currentTarget then return end
+
+    local char, hrp, hum = getCharacter(currentTarget)
+    if not hrp then return end
+
+    -- Aimbaşı (head) hədəf al
+    local aimPart = char:FindFirstChild("Head") or hrp
+    local targetPos = aimPart.Position
+
+    -- Kamera CFrame-ini hədəfə yönləndir
+    local currentCF = Camera.CFrame
+    local newCF = CFrame.new(currentCF.Position, targetPos)
+
+    -- Sürət / hamarlıq
+    local lerpAlpha = CONFIG.AIM_SMOOTH + (1 - CONFIG.AIM_SMOOTH) * CONFIG.AIM_SPEED
+    Camera.CFrame = currentCF:Lerp(newCF, math.clamp(lerpAlpha * dt * 10, 0, 1))
+end
+
+-- ------------------------------------------------------------
+--  Loop
+-- ------------------------------------------------------------
+local lastTime = tick()
+RunService.RenderStepped:Connect(function()
+    local now = tick()
+    local dt = now - lastTime
+    lastTime = now
+
+    updateAimbot(dt)
+    updateESP()
+end)
+
+-- Kamera dəyişəndə viewport yenilə
+Camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+    viewportSize = Camera.ViewportSize
+end)
+
+-- ------------------------------------------------------------
+--  Mobil dəstək: toxunma ilə nişan alma
+--  (İstəyə bağlı) — sadəcə ekrana toxunanda aimbot işləyir
+-- ------------------------------------------------------------
+pcall(function()
+    local UserInputService = game:GetService("UserInputService")
+    if UserInputService.TouchEnabled then
+        -- Hədəf dəyişdirmə: ekran ortasına double tap ilə
+        local lastTap = 0
+        UserInputService.TouchTap:Connect(function()
+            if tick() - lastTap < 0.3 then
+                CONFIG.AIM_ENABLED = not CONFIG.AIM_ENABLED
+            end
+            lastTap = tick()
+        end)
+    end
+end)
+
+-- ------------------------------------------------------------
+--  Bildiriş
+-- ------------------------------------------------------------
+pcall(function()
+    local StarterGui = game:GetService("StarterGui")
+    StarterGui:SetCore("SendNotification", {
+        Title = "Blood Strike",
+        Text  = "Aimbot + ESP aktivdir",
+        Duration = 3
+    })
+end)
+
+print("[BS-Aimbot+ESP] Yükləndi. FOV:", CONFIG.FOV_RADIUS)
